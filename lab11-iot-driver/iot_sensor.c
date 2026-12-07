@@ -293,6 +293,11 @@ static long device_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		device.has_forced = false;        /* old forced value may be out of range */
 		/* Move to that sensor's natural range so a switch is usable at once. */
 		if (v == TEMP) {
+			/* The range below is the Celsius span, so the unit has to
+			 * come back with it; otherwise a prior switch to Fahrenheit
+			 * leaves readings labelled F inside a 0-50 C range.
+			 */
+			device.unit = CELSIUS;
 			device.range.min = 0;
 			device.range.max = 50;
 		} else if (v == HUMIDITY) {
