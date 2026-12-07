@@ -1,0 +1,174 @@
+simplefs - in-memory FFS-like filesystem
+block size 4096, 1024 blocks, 128 inodes, 12 direct pointers
+image size 4.1 MB
+
+==============================================================
+ 1. FILE CREATION, ENCRYPTION AND READBACK
+==============================================================
+  create_file("file1.txt", mode rw-r-----, uid 1001, gid 2000)
+  -> inode 0
+
+  read as owner (uid 1001)           -> "Hello, Filesystem!" (18 bytes)
+
+  inode 0: size=18 mode=rw-r----- uid=1001 gid=2000 refs=1 direct[0]=1
+
+  plaintext            : Hello, Filesystem!
+  stored on disk (hex) : 94 be aa a1 a7 db d2 bf 8c 8c 8a 99 e8 ef ef e3 e0 a9 
+  data is stored encrypted; read_file decrypts on the way out
+
+==============================================================
+ 2. ACCESS CONTROL - OWNER, GROUP, OTHER (coding task 2)
+==============================================================
+  file1.txt  mode rw-r-----  owner uid=1001  group gid=2000
+  owner may read+write, group may read, others get nothing
+
+  alice  uid=1001 gid=2000 (owner)   -> "Hello, Filesystem!" (18 bytes)
+  bob    uid=1002 gid=2000 (group)   -> "Hello, Filesystem!" (18 bytes)
+  carol  uid=1003 gid=3000 (other)   -> permission denied
+
+  write attempts:
+  bob writes (group has r only)      -> permission denied
+  alice writes (owner has rw)        -> accepted
+
+  superuser:
+  root   uid=0 (bypasses every check) -> "Hello, Filesystem!" (18 bytes)
+
+  moving the file into carol's group with chgrp:
+  carol after chgrp to gid=3000      -> "Hello, Filesystem!" (18 bytes)
+  bob is now 'other'                 -> permission denied
+
+==============================================================
+ 3. HARD LINKS - TWO NAMES, ONE INODE
+==============================================================
+  created hard link file1_hard.txt
+  file1.txt       -> inode 0
+  file1_hard.txt  -> inode 0   (same inode, ref_count = 2)
+
+  read through the hard link         -> "Hello, Filesystem!" (18 bytes)
+
+==============================================================
+ 4. SOFT LINKS - A NAME THAT HOLDS A PATH
+==============================================================
+  created soft link file1_soft.txt -> file1.txt
+  resolving file1_soft.txt reaches inode 0, ref_count still 2
+  (a soft link owns no inode and is not reference counted)
+
+  read through the soft link         -> "Hello, Filesystem!" (18 bytes)
+  soft link to a missing target      -> no such file
+
+==============================================================
+ 5. DELETION AND REFERENCE COUNTING
+==============================================================
+  before: inode 0 has ref_count 2 (file1.txt, file1_hard.txt)
+  blocks in use: 2
+
+  deleting the ORIGINAL name file1.txt...
+  inode 0 survives with ref_count 1, blocks still 2
+
+  hard link still readable           -> "Hello, Filesystem!" (18 bytes)
+  soft link now dangling             -> no such file
+
+  This is the asymmetry: the hard link kept the inode alive,
+  the soft link only stored the string "file1.txt" and broke.
+
+  deleting the last name file1_hard.txt...
+  ref_count reached 0, blocks reclaimed: 1 in use
+
+==============================================================
+ 6. INDIRECT BLOCKS - FILES LARGER THAN 12 BLOCKS (coding task 1)
+==============================================================
+  direct pointers per inode : 12  (49152 bytes)
+  pointers per indirect blk : 1024
+  maximum file size         : 4243456 bytes
+
+  created big.dat: 1228923 bytes = 301 blocks
+  direct[0..11] = 1 2 3 4 5 6 7 8 9 10 11 12 
+  indirect block = 13  (holds the remaining 289 pointers)
+
+  block    0 (direct)   : 4096 bytes, first 8 = ABCDEFGH
+  block   11 (direct)   : 4096 bytes, first 8 = YZABCDEF
+  block   12 (indirect) : 4096 bytes, first 8 = MNOPQRST
+  block  299 (indirect) : 4096 bytes, first 8 = ABCDEFGH
+  block  300 (tail)     : 123 bytes
+
+  full read-back of all 301 blocks: 0 mismatched bytes
+
+==============================================================
+ 7. SECURE LOG AND TAMPER DETECTION (coding task 3)
+==============================================================
+  verifying the log as written: 0 tampered entries
+
+  An attacker who was refused access wants to erase the
+  evidence, so they rewrite the denial as an ordinary read
+  and leave the stored hash untouched.
+
+  entry 4 before : READ-DENIED file1.txt inode=0 uid=1003 gid=3000
+  entry 4 after  : READ file1.txt inode=0 uid=1003 bytes=18
+
+  re-verifying: 1 tampered entry detected
+  the stored hash no longer matches the text, so the forged
+  row is flagged in the log below
+
+==============================================================
+ 8. PERFORMANCE - SEQUENTIAL VS RANDOM ACCESS
+==============================================================
+  50000 iterations over a 300-block file (1.2 MB)
+
+  (a) whole-block read, including decryption of 4096 bytes
+
+      access pattern                             ns/block
+      ----------------------------------------   --------
+      sequential                                   2572.2
+      random                                       2502.7
+      random / sequential                            0.97x
+
+      Nearly identical: with an inode the position of a block
+      in the file does not affect the cost of reaching it.
+
+  (b) block lookup only, no data copied
+
+      logical block        FFS (ns)       FAT (ns)      FAT/FFS
+      -------------        --------       --------      -------
+      0     direct              4.8            0.3         0.1x
+      11    direct              5.4            8.3         1.5x
+      12    indirect            5.2            8.9         1.7x
+      100   indirect            6.1          107.9        17.8x
+      299   indirect            5.4          474.5        88.0x
+
+      FFS is flat: one array index for the first 12 blocks and
+      one extra dereference beyond that. FAT grows linearly with
+      the block index because the chain must be walked from the
+      start of the file on every access.
+
+  checksum 1
+
+==============================================================
+ 9. FULL OPERATION LOG
+==============================================================
+Filesystem Log (23 entries, 23 total since boot)
+#     TIME       INTEGRITY OPERATION
+0     05:32:11   ok        CREATE file1.txt inode=0 uid=1001 gid=2000 mode=rw-r----- size=18
+1     05:32:11   ok        READ file1.txt inode=0 uid=1001 bytes=18
+2     05:32:11   ok        READ file1.txt inode=0 uid=1001 bytes=18
+3     05:32:11   ok        READ file1.txt inode=0 uid=1002 bytes=18
+4     05:32:11   TAMPERED  READ file1.txt inode=0 uid=1003 bytes=18
+5     05:32:11   ok        WRITE-DENIED file1.txt inode=0 uid=1002 gid=2000
+6     05:32:11   ok        WRITE file1.txt inode=0 uid=1001 bytes=18
+7     05:32:11   ok        READ file1.txt inode=0 uid=0 bytes=18
+8     05:32:11   ok        CHGRP file1.txt inode=0 gid=3000 uid=1001
+9     05:32:11   ok        READ file1.txt inode=0 uid=1003 bytes=18
+10    05:32:11   ok        READ-DENIED file1.txt inode=0 uid=1002 gid=2000
+11    05:32:11   ok        CHGRP file1.txt inode=0 gid=2000 uid=1001
+12    05:32:11   ok        HARDLINK file1_hard.txt -> file1.txt inode=0 refs=2 uid=1001
+13    05:32:11   ok        READ file1_hard.txt inode=0 uid=1001 bytes=18
+14    05:32:11   ok        SOFTLINK file1_soft.txt -> file1.txt uid=1001
+15    05:32:11   ok        READ file1_soft.txt inode=0 uid=1001 bytes=18
+16    05:32:11   ok        SOFTLINK broken.txt -> nowhere.txt uid=1001
+17    05:32:11   ok        READ-FAIL broken.txt uid=1001 (no such file)
+18    05:32:11   ok        UNLINK file1.txt inode=0 uid=1001 refs=1 remaining
+19    05:32:11   ok        READ file1_hard.txt inode=0 uid=1001 bytes=18
+20    05:32:11   ok        READ-FAIL file1_soft.txt uid=1001 (no such file)
+21    05:32:11   ok        DELETE file1_hard.txt inode=0 uid=1001 refs=0 blocks freed
+22    05:32:11   ok        CREATE big.dat inode=0 uid=1001 gid=2000 mode=rw-r--r-- size=1228923
+
+  *** 1 log entry failed integrity verification ***
