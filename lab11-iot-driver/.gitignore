@@ -1,0 +1,20 @@
+# kernel module build artifacts
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.symvers
+*.order
+.*.cmd
+.tmp_versions/
+
+# user-space binaries
+dashboard
+iotctl
+logic_check
+
+# test output
+build.log
+iot_log_output.txt
+.DS_Store
